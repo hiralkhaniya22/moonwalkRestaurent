@@ -8,7 +8,7 @@ A Spring Boot backend service for calculating real-time kitchen order preparatio
 - **Spring Boot 3.3.5** (Web, Data JPA, Validation)
 - **PostgreSQL** (HikariCP connection pooling)
 - **Lombok**
-- **H2 & JUnit 5** (for testing)
+
 
 ## Features
 
