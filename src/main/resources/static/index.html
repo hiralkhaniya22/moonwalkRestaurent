@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MoonWalk Kitchen</title>
+<script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
 <style>
   :root {
     --bg: #f4f6fb;
@@ -397,7 +398,7 @@
                 <strong id="lastPlacedTitle">Order placed!</strong>
                 <div id="lastPlacedSub" class="muted"></div>
               </div>
-              <button type="button" class="sm" onclick="switchToTab('panel-countdowns')">View Live Countdowns &rarr;</button>
+              <button type="button" id="btnViewCountdowns" class="sm">View Live Countdowns &rarr;</button>
             </div>
           </div>
         </div>
@@ -564,7 +565,7 @@
   <div class="modal">
     <div class="row between" style="margin-bottom:12px">
       <h2 class="card-title" id="auditModalTitle" style="margin:0">Estimation History</h2>
-      <button class="secondary sm" onclick="$('auditModal').classList.remove('open')">Close</button>
+      <button type="button" id="btnCloseAuditModal" class="secondary sm">Close</button>
     </div>
     <div id="auditModalBody"></div>
   </div>
@@ -573,565 +574,596 @@
 <div id="toast" class="toast"></div>
 
 <script>
-  const $ = id => document.getElementById(id);
-  const state = {
-    restaurants: [],
-    activeRestaurant: null,
-    strategies: [],
-    cart: [],        // [{ dishId, name, quantity }]
-    orders: [],      // all orders for active restaurant
-    orderFilter: 'ALL',
-    countdownFilter: 'ACTIVE'
-  };
-
-  function toast(msg, type = 'ok') {
-    const t = $('toast');
-    t.textContent = msg;
-    t.className = `toast show ${type}`;
-    clearTimeout(t._timer);
-    t._timer = setTimeout(() => t.classList.remove('show'), 4000);
-  }
-
-  function ajax(method, url, data, onSuccess, onError) {
-    const xhr = new XMLHttpRequest();
-    xhr.open(method, url, true);
-    xhr.setRequestHeader('Content-Type', 'application/json');
-
-    xhr.onreadystatechange = function () {
-      if (xhr.readyState !== 4) return;
-      const body = xhr.responseText ? JSON.parse(xhr.responseText) : null;
-      if (xhr.status >= 200 && xhr.status < 300) {
-        if (onSuccess) onSuccess(body);
-      } else {
-        const msg = (body && (body.detail || body.title)) || xhr.statusText || 'Request failed';
-        if (onError) onError(msg);
-        else toast(msg, 'error');
-      }
+  $(function () {
+    const state = {
+      restaurants: [],
+      activeRestaurant: null,
+      strategies: [],
+      cart: [],
+      orders: [],
+      orderFilter: 'ALL',
+      countdownFilter: 'ACTIVE'
     };
 
-    xhr.onerror = function () {
-      const msg = 'Network error';
-      if (onError) onError(msg);
-      else toast(msg, 'error');
-    };
-
-    xhr.send(data ? JSON.stringify(data) : null);
-  }
-
-  function formatCountdown(estimatedReadyAt, status) {
-    if (status === 'READY') return { text: 'Ready!', cls: 'done' };
-    if (status === 'CANCELLED') return { text: 'Cancelled', cls: 'cancelled' };
-    const left = Math.max(0, Math.round((new Date(estimatedReadyAt) - Date.now()) / 1000));
-    const mm = String(Math.floor(left / 60)).padStart(2, '0');
-    const ss = String(left % 60).padStart(2, '0');
-    return { text: `${mm}:${ss}`, cls: '' };
-  }
-
-  // Tabs
-  window.switchToTab = (tabId) => {
-    document.querySelectorAll('.tab-btn').forEach(b => {
-      b.classList.toggle('active', b.dataset.tab === tabId);
-    });
-    document.querySelectorAll('.panel').forEach(p => {
-      p.classList.toggle('active', p.id === tabId);
-    });
-  };
-  document.querySelectorAll('.tab-btn').forEach(btn => {
-    btn.onclick = () => switchToTab(btn.dataset.tab);
-  });
-
-  // Load Strategies & Restaurants
-  function loadStrategies() {
-    ajax('GET', '/api/strategies', null, function (strategies) {
-      state.strategies = strategies;
-      const opts = strategies.map(s => `<option value="${s}">${s}</option>`).join('');
-      $('strategySelect').innerHTML = opts;
-      $('obStrategy').innerHTML = opts;
-      if (strategies.includes('STATION_AWARE')) {
-        $('obStrategy').value = 'STATION_AWARE';
-      }
-    });
-  }
-
-  function loadRestaurants(selectId) {
-    ajax('GET', '/api/restaurants', null, function (restaurants) {
-      state.restaurants = restaurants;
-      $('restSelect').innerHTML = restaurants
-        .map(r => `<option value="${r.id}">${r.name} (#${r.id})</option>`)
-        .join('');
-      if (selectId) {
-        $('restSelect').value = selectId;
-      } else if (restaurants.length && !$('restSelect').value) {
-        $('restSelect').value = restaurants[0].id;
-      }
-      if ($('restSelect').value) {
-        selectRestaurant($('restSelect').value);
-      }
-    });
-  }
-
-  function selectRestaurant(id) {
-    ajax('GET', `/api/restaurants/${id}`, null, function (r) {
-      state.activeRestaurant = r;
-      state.cart = [];
-
-      $('restStrategyBadge').textContent = r.strategy;
-      $('custRestName').textContent = `${r.name} — Menu`;
-      $('custRestStations').textContent = 'Kitchen Stations: ' +
-        r.stations.map(s => `${s.name} (${s.capacity} slots)`).join(' • ');
-      $('adminRestLabel').textContent = r.name;
-      $('strategySelect').value = r.strategy;
-
-      renderMenu();
-      renderCart();
-      resetNewDishForm();
-      loadOrders();
-    });
-  }
-
-  $('restSelect').onchange = e => selectRestaurant(e.target.value);
-
-  // Customer Menu & Cart
-  function renderMenu() {
-    const r = state.activeRestaurant;
-    if (!r) return;
-    $('menuGrid').innerHTML = r.dishes.map(d => {
-      const steps = d.steps.map(s => `${s.station} (${Math.round(s.durationSeconds)}s)`).join(' &rarr; ');
-      const totalSec = d.steps.reduce((acc, s) => acc + s.durationSeconds, 0);
-      return `
-        <div class="dish-card">
-          <div>
-            <div class="dish-name">${d.name}</div>
-            <div class="dish-steps">${steps}</div>
-            <div class="muted" style="margin-top:4px">Base cook time: ~${Math.ceil(totalSec / 60)} min (${totalSec}s)</div>
-          </div>
-          <button class="sm" onclick="addToCart(${d.id}, '${d.name.replace(/'/g, "\\'")}')">+ Add to Order</button>
-        </div>
-      `;
-    }).join('');
-  }
-
-  window.addToCart = (dishId, name) => {
-    const item = state.cart.find(c => c.dishId === dishId);
-    if (item) item.quantity++;
-    else state.cart.push({ dishId, name, quantity: 1 });
-    renderCart();
-  };
-
-  window.updateCartQty = (idx, delta) => {
-    state.cart[idx].quantity += delta;
-    if (state.cart[idx].quantity <= 0) state.cart.splice(idx, 1);
-    renderCart();
-  };
-
-  function renderCart() {
-    if (!state.cart.length) {
-      $('cartList').innerHTML = '<span class="muted">Your cart is empty. Click "+ Add to Order" on any dish.</span>';
-      $('cartActions').style.display = 'none';
-      return;
-    }
-    $('cartActions').style.display = 'block';
-    $('cartList').innerHTML = state.cart.map((c, idx) => `
-      <div class="row between" style="padding:6px 0; border-bottom:1px solid var(--border)">
-        <span><strong>${c.name}</strong></span>
-        <div class="row" style="gap:6px">
-          <button class="secondary sm" onclick="updateCartQty(${idx}, -1)">-</button>
-          <span><strong>${c.quantity}</strong></span>
-          <button class="secondary sm" onclick="updateCartQty(${idx}, 1)">+</button>
-        </div>
-      </div>
-    `).join('');
-  }
-
-  $('btnPlaceOrder').onclick = () => {
-    const r = state.activeRestaurant;
-    const items = state.cart.map(c => ({ dishId: c.dishId, quantity: c.quantity }));
-    ajax('POST', `/api/restaurants/${r.id}/orders`, { items }, function (order) {
-      state.cart = [];
-      renderCart();
-      $('lastPlacedTitle').textContent = `Order #${order.orderNumber} placed!`;
-      $('lastPlacedSub').textContent = `Estimated ready in ${order.remainingSeconds}s`;
-      $('lastPlacedBox').style.display = 'block';
-      toast(`Order #${order.orderNumber} placed! Ready in ${order.remainingSeconds}s`);
-      loadOrders();
-    });
-  };
-
-  // Orders Loading & Live Countdown Rendering
-  function loadOrders() {
-    if (!state.activeRestaurant) return;
-    ajax('GET', `/api/restaurants/${state.activeRestaurant.id}/orders`, null, function (orders) {
-      state.orders = orders;
-      renderCustomerCountdowns();
-      renderAllOrdersTable();
-    });
-  }
-
-  function escapeHtml(str) {
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  }
-
-  function formatOrderDishes(items) {
-    if (!items || !items.length) return '';
-    return items.map(i => `${i.quantity}x ${escapeHtml(i.dishName)}`).join(', ');
-  }
-
-  function formatDishChips(items) {
-    if (!items || !items.length) return '';
-    return items.map(i =>
-      `<span class="dish-chip"><span class="dish-chip-qty">${i.quantity}&times;</span>${escapeHtml(i.dishName)}</span>`
-    ).join('');
-  }
-
-  function calcProgressPercent(createdAt, estimatedReadyAt, status) {
-    if (status === 'READY') return 100;
-    if (status === 'CANCELLED') return 0;
-    const start = new Date(createdAt).getTime();
-    const end = new Date(estimatedReadyAt).getTime();
-    const total = end - start;
-    if (total <= 0) return 100;
-    const elapsed = Date.now() - start;
-    return Math.max(4, Math.min(100, Math.round((elapsed / total) * 100)));
-  }
-
-  function renderCustomerCountdowns() {
-    const queuedCount = state.orders.filter(o => o.status === 'QUEUED').length;
-    const preparingCount = state.orders.filter(o => o.status === 'PREPARING').length;
-    const readyCount = state.orders.filter(o => o.status === 'READY').length;
-    const activeCount = queuedCount + preparingCount;
-
-    $('liveActiveBadge').textContent = activeCount;
-    $('countdownStats').innerHTML = `
-      <span class="stat-chip">Queued <strong>${queuedCount}</strong></span>
-      <span class="stat-chip">Preparing <strong>${preparingCount}</strong></span>
-      <span class="stat-chip">Ready <strong>${readyCount}</strong></span>
-      <span class="stat-chip">Total <strong>${state.orders.length}</strong></span>
-    `;
-
-    const filtered = state.orders.filter(o => {
-      if (state.countdownFilter === 'ACTIVE') return o.status === 'QUEUED' || o.status === 'PREPARING';
-      if (state.countdownFilter === 'READY') return o.status === 'READY';
-      return true;
-    });
-
-    if (!filtered.length) {
-      const msg = state.orders.length
-        ? 'No orders match this filter.'
-        : 'No orders placed at this restaurant yet.';
-      $('customerCountdowns').innerHTML = `<div class="muted" style="grid-column:1/-1">${msg}</div>`;
-      return;
+    let toastTimer = null;
+    function toast(msg, type = 'ok') {
+      const $t = $('#toast');
+      $t.text(msg).attr('class', `toast show ${type}`);
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => $t.removeClass('show'), 4000);
     }
 
-    $('customerCountdowns').innerHTML = filtered.map(o => {
-      const cd = formatCountdown(o.estimatedReadyAt, o.status);
-      const chips = formatDishChips(o.items);
-      const pct = calcProgressPercent(o.createdAt, o.estimatedReadyAt, o.status);
-      const eta = o.estimatedReadyAt ? new Date(o.estimatedReadyAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '-';
-      const placed = o.createdAt ? new Date(o.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-';
-      return `
-        <div class="timer-box ${o.status}">
-          <div>
-            <div class="row between">
-              <strong style="font-size:15px">Order #${o.orderNumber}</strong>
-              <span class="badge ${o.status}">${o.status}</span>
-            </div>
-            ${chips ? `<div class="timer-dishes">${chips}</div>` : ''}
-          </div>
-          <div>
-            <div class="timer-main">
-              <div class="timer-big ${cd.cls}">${cd.text}</div>
-              ${o.status !== 'CANCELLED' && o.status !== 'READY' ? `<span class="muted" style="font-size:12px">remaining</span>` : ''}
-            </div>
-            ${o.status !== 'CANCELLED' ? `
-              <div class="timer-progress">
-                <div class="timer-progress-bar" style="width:${pct}%"></div>
-              </div>
-            ` : ''}
-            <div class="timer-meta">
-              <span>Placed: ${placed}</span>
-              <span>ETA: ${eta}</span>
-            </div>
-          </div>
-        </div>
-      `;
-    }).join('');
-  }
-
-  document.querySelectorAll('.cd-pill').forEach(p => {
-    p.onclick = () => {
-      document.querySelectorAll('.cd-pill').forEach(x => x.classList.remove('active'));
-      p.classList.add('active');
-      state.countdownFilter = p.dataset.cdFilter;
-      renderCustomerCountdowns();
-    };
-  });
-
-  $('btnRefreshCountdowns').onclick = loadOrders;
-
-  function renderAllOrdersTable() {
-    const filtered = state.orders.filter(o => {
-      if (state.orderFilter === 'ACTIVE') return o.status === 'QUEUED' || o.status === 'PREPARING';
-      if (state.orderFilter === 'READY') return o.status === 'READY';
-      if (state.orderFilter === 'CANCELLED') return o.status === 'CANCELLED';
-      return true;
-    });
-    $('ordersCount').textContent = filtered.length;
-
-    if (!filtered.length) {
-      $('allOrdersTbody').innerHTML = '<tr><td colspan="7" class="muted">No orders match this filter.</td></tr>';
-      return;
+    function apiCall(method, url, data, onSuccess, onError) {
+      $.ajax({
+        method: method,
+        url: url,
+        contentType: 'application/json',
+        data: data ? JSON.stringify(data) : undefined,
+        success: function (res) {
+          if (onSuccess) onSuccess(res);
+        },
+        error: function (xhr) {
+          const body = xhr.responseJSON;
+          const msg = (body && (body.detail || body.title)) || xhr.statusText || 'Request failed';
+          if (onError) onError(msg);
+          else toast(msg, 'error');
+        }
+      });
     }
 
-    $('allOrdersTbody').innerHTML = filtered.map(o => {
-      const cd = formatCountdown(o.estimatedReadyAt, o.status);
-      const dishes = formatOrderDishes(o.items);
-      const actions = [];
-      if (o.status === 'QUEUED') {
-        actions.push(`<button class="sm" onclick="changeStatus(${o.orderId}, 'PREPARING', ${o.orderNumber})">Start Preparing</button>`);
-        actions.push(`<button class="danger sm" onclick="changeStatus(${o.orderId}, 'CANCELLED', ${o.orderNumber})">Cancel</button>`);
-      } else if (o.status === 'PREPARING') {
-        actions.push(`<button class="success sm" onclick="changeStatus(${o.orderId}, 'READY', ${o.orderNumber})">Mark Ready</button>`);
-        actions.push(`<button class="danger sm" onclick="changeStatus(${o.orderId}, 'CANCELLED', ${o.orderNumber})">Cancel</button>`);
-      } else {
-        actions.push(`<span class="muted">Completed</span>`);
-      }
-      return `
-        <tr>
-          <td><strong>#${o.orderNumber}</strong></td>
-          <td>${dishes || '<span class="muted">-</span>'}</td>
-          <td><span class="badge ${o.status}">${o.status}</span></td>
-          <td>
-            <strong style="font-variant-numeric:tabular-nums">${cd.text}</strong>
-            <div class="muted">${new Date(o.estimatedReadyAt).toLocaleTimeString()}</div>
-          </td>
-          <td class="muted">${new Date(o.createdAt).toLocaleTimeString()}</td>
-          <td><div class="row" style="gap:6px">${actions.join('')}</div></td>
-          <td><button class="secondary sm" onclick="openAuditModal(${o.orderId}, ${o.orderNumber})">View Log</button></td>
-        </tr>
-      `;
-    }).join('');
-  }
+    function escapeHtml(str) {
+      return $('<div>').text(str == null ? '' : String(str)).html();
+    }
 
-  document.querySelectorAll('.pill').forEach(p => {
-    p.onclick = () => {
-      document.querySelectorAll('.pill').forEach(x => x.classList.remove('active'));
-      p.classList.add('active');
-      state.orderFilter = p.dataset.filter;
-      renderAllOrdersTable();
-    };
-  });
+    function formatCountdown(estimatedReadyAt, status) {
+      if (status === 'READY') return { text: 'Ready!', cls: 'done' };
+      if (status === 'CANCELLED') return { text: 'Cancelled', cls: 'cancelled' };
+      const left = Math.max(0, Math.round((new Date(estimatedReadyAt) - Date.now()) / 1000));
+      const mm = String(Math.floor(left / 60)).padStart(2, '0');
+      const ss = String(left % 60).padStart(2, '0');
+      return { text: `${mm}:${ss}`, cls: '' };
+    }
 
-  $('btnRefreshOrders').onclick = loadOrders;
+    // Tabs
+    function switchToTab(tabId) {
+      $('.tab-btn').each(function () {
+        $(this).toggleClass('active', $(this).data('tab') === tabId);
+      });
+      $('.panel').each(function () {
+        $(this).toggleClass('active', this.id === tabId);
+      });
+    }
 
-  window.changeStatus = (orderId, status, orderNumber) => {
-    ajax('PATCH', `/api/orders/${orderId}/status`, { status }, function () {
-      toast(`Order #${orderNumber || orderId} marked as ${status}`);
-      loadOrders();
+    $('.tab-btn').on('click', function () {
+      switchToTab($(this).data('tab'));
     });
-  };
 
-  window.openAuditModal = (orderId, orderNumber) => {
-    ajax('GET', `/api/orders/${orderId}/estimations`, null, function (logs) {
-      $('auditModalTitle').textContent = `Order #${orderNumber || orderId} — Estimation History`;
-      if (!logs.length) {
-        $('auditModalBody').innerHTML = '<p class="muted">No estimation records found.</p>';
-      } else {
-        $('auditModalBody').innerHTML = `
-          <table>
-            <thead><tr><th>Algorithm</th><th>Estimated</th><th>Actual Elapsed</th><th>Queue Ahead</th><th>Status</th><th>Time</th></tr></thead>
-            <tbody>
-              ${logs.map(l => `
-                <tr>
-                  <td><strong>${l.algorithm}</strong></td>
-                  <td>${l.estimatedSeconds}s</td>
-                  <td>${l.elapsedSeconds != null ? l.elapsedSeconds + 's' : 'In progress'}</td>
-                  <td>${l.queueLength} orders</td>
-                  <td><span class="badge ${l.status}">${l.status}</span></td>
-                  <td class="muted">${new Date(l.loggedAt).toLocaleTimeString()}</td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
+    $('#btnViewCountdowns').on('click', function () {
+      switchToTab('panel-countdowns');
+    });
+
+    // Load Strategies & Restaurants
+    function loadStrategies() {
+      apiCall('GET', '/api/strategies', null, function (strategies) {
+        state.strategies = strategies;
+        const opts = strategies.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+        $('#strategySelect, #obStrategy').html(opts);
+        if (strategies.includes('STATION_AWARE')) {
+          $('#obStrategy').val('STATION_AWARE');
+        }
+      });
+    }
+
+    function loadRestaurants(selectId) {
+      apiCall('GET', '/api/restaurants', null, function (restaurants) {
+        state.restaurants = restaurants;
+        const opts = restaurants
+          .map(r => `<option value="${r.id}">${escapeHtml(r.name)} (#${r.id})</option>`)
+          .join('');
+        $('#restSelect').html(opts);
+        if (selectId) {
+          $('#restSelect').val(selectId);
+        } else if (restaurants.length && !$('#restSelect').val()) {
+          $('#restSelect').val(restaurants[0].id);
+        }
+        if ($('#restSelect').val()) {
+          selectRestaurant($('#restSelect').val());
+        }
+      });
+    }
+
+    function selectRestaurant(id) {
+      apiCall('GET', `/api/restaurants/${id}`, null, function (r) {
+        state.activeRestaurant = r;
+        state.cart = [];
+
+        $('#restStrategyBadge').text(r.strategy);
+        $('#custRestName').text(`${r.name} — Menu`);
+        $('#custRestStations').text(
+          'Kitchen Stations: ' + r.stations.map(s => `${s.name} (${s.capacity} slots)`).join(' • ')
+        );
+        $('#adminRestLabel').text(r.name);
+        $('#strategySelect').val(r.strategy);
+
+        renderMenu();
+        renderCart();
+        resetNewDishForm();
+        loadOrders();
+      });
+    }
+
+    $('#restSelect').on('change', function () {
+      selectRestaurant($(this).val());
+    });
+
+    // Customer Menu & Cart
+    function renderMenu() {
+      const r = state.activeRestaurant;
+      if (!r) return;
+      const html = r.dishes.map(d => {
+        const steps = d.steps.map(s => `${escapeHtml(s.station)} (${Math.round(s.durationSeconds)}s)`).join(' &rarr; ');
+        const totalSec = d.steps.reduce((acc, s) => acc + s.durationSeconds, 0);
+        return `
+          <div class="dish-card">
+            <div>
+              <div class="dish-name">${escapeHtml(d.name)}</div>
+              <div class="dish-steps">${steps}</div>
+              <div class="muted" style="margin-top:4px">Base cook time: ~${Math.ceil(totalSec / 60)} min (${totalSec}s)</div>
+            </div>
+            <button type="button" class="sm btn-add-cart" data-id="${d.id}" data-name="${escapeHtml(d.name)}">+ Add to Order</button>
+          </div>
         `;
+      }).join('');
+      $('#menuGrid').html(html);
+    }
+
+    $('#menuGrid').on('click', '.btn-add-cart', function () {
+      const dishId = Number($(this).data('id'));
+      const name = String($(this).data('name'));
+      const item = state.cart.find(c => c.dishId === dishId);
+      if (item) item.quantity++;
+      else state.cart.push({ dishId, name, quantity: 1 });
+      renderCart();
+    });
+
+    $('#cartList').on('click', '.btn-cart-qty', function () {
+      const idx = Number($(this).data('idx'));
+      const delta = Number($(this).data('delta'));
+      state.cart[idx].quantity += delta;
+      if (state.cart[idx].quantity <= 0) state.cart.splice(idx, 1);
+      renderCart();
+    });
+
+    function renderCart() {
+      if (!state.cart.length) {
+        $('#cartList').html('<span class="muted">Your cart is empty. Click "+ Add to Order" on any dish.</span>');
+        $('#cartActions').hide();
+        return;
       }
-      $('auditModal').classList.add('open');
+      $('#cartActions').show();
+      const html = state.cart.map((c, idx) => `
+        <div class="row between" style="padding:6px 0; border-bottom:1px solid var(--border)">
+          <span><strong>${escapeHtml(c.name)}</strong></span>
+          <div class="row" style="gap:6px">
+            <button type="button" class="secondary sm btn-cart-qty" data-idx="${idx}" data-delta="-1">-</button>
+            <span><strong>${c.quantity}</strong></span>
+            <button type="button" class="secondary sm btn-cart-qty" data-idx="${idx}" data-delta="1">+</button>
+          </div>
+        </div>
+      `).join('');
+      $('#cartList').html(html);
+    }
+
+    $('#btnPlaceOrder').on('click', function () {
+      const r = state.activeRestaurant;
+      const items = state.cart.map(c => ({ dishId: c.dishId, quantity: c.quantity }));
+      apiCall('POST', `/api/restaurants/${r.id}/orders`, { items }, function (order) {
+        state.cart = [];
+        renderCart();
+        $('#lastPlacedTitle').text(`Order #${order.orderNumber} placed!`);
+        $('#lastPlacedSub').text(`Estimated ready in ${order.remainingSeconds}s`);
+        $('#lastPlacedBox').show();
+        toast(`Order #${order.orderNumber} placed! Ready in ${order.remainingSeconds}s`);
+        loadOrders();
+      });
     });
-  };
 
-  // Tick every 1s locally, resync every 10s
-  setInterval(() => {
-    renderCustomerCountdowns();
-    renderAllOrdersTable();
-  }, 1000);
-  setInterval(loadOrders, 10000);
+    // Orders Loading & Live Countdown Rendering
+    function loadOrders() {
+      if (!state.activeRestaurant) return;
+      apiCall('GET', `/api/restaurants/${state.activeRestaurant.id}/orders`, null, function (orders) {
+        state.orders = orders;
+        renderCustomerCountdowns();
+        renderAllOrdersTable();
+      });
+    }
 
-  // Admin: Add Dish to Current Restaurant
-  function addNewDishStepRow() {
-    const stations = state.activeRestaurant ? state.activeRestaurant.stations : [];
-    const opts = stations.map(s => `<option value="${s.name}">${s.name}</option>`).join('');
-    const row = document.createElement('div');
-    row.className = 'row new-dish-step-row';
-    row.style.marginBottom = '8px';
-    row.innerHTML = `
-      <select class="nd-station" style="flex:1">${opts}</select>
-      <input type="number" class="nd-dur" min="1" value="180" style="width:110px" placeholder="Seconds">
-      <span class="muted">sec</span>
-      <button type="button" class="danger sm" onclick="this.parentElement.remove()">Remove</button>
-    `;
-    $('newDishSteps').appendChild(row);
-  }
+    function formatOrderDishes(items) {
+      if (!items || !items.length) return '';
+      return items.map(i => `${i.quantity}x ${escapeHtml(i.dishName)}`).join(', ');
+    }
 
-  function resetNewDishForm() {
-    $('newDishName').value = '';
-    $('newDishSteps').innerHTML = '';
-    addNewDishStepRow();
-  }
+    function formatDishChips(items) {
+      if (!items || !items.length) return '';
+      return items.map(i =>
+        `<span class="dish-chip"><span class="dish-chip-qty">${i.quantity}&times;</span>${escapeHtml(i.dishName)}</span>`
+      ).join('');
+    }
 
-  $('btnAddNewDishStep').onclick = addNewDishStepRow;
+    function calcProgressPercent(createdAt, estimatedReadyAt, status) {
+      if (status === 'READY') return 100;
+      if (status === 'CANCELLED') return 0;
+      const start = new Date(createdAt).getTime();
+      const end = new Date(estimatedReadyAt).getTime();
+      const total = end - start;
+      if (total <= 0) return 100;
+      const elapsed = Date.now() - start;
+      return Math.max(4, Math.min(100, Math.round((elapsed / total) * 100)));
+    }
 
-  $('btnSaveNewDish').onclick = () => {
-    const name = $('newDishName').value.trim();
-    const steps = [...document.querySelectorAll('.new-dish-step-row')].map(r => ({
-      station: r.querySelector('.nd-station').value,
-      durationSeconds: Number(r.querySelector('.nd-dur').value)
-    }));
-    ajax('POST', `/api/restaurants/${state.activeRestaurant.id}/dishes`, { name, steps }, function () {
-      toast(`Dish "${name}" added to ${state.activeRestaurant.name}!`);
-      selectRestaurant(state.activeRestaurant.id);
+    function renderCustomerCountdowns() {
+      const queuedCount = state.orders.filter(o => o.status === 'QUEUED').length;
+      const preparingCount = state.orders.filter(o => o.status === 'PREPARING').length;
+      const readyCount = state.orders.filter(o => o.status === 'READY').length;
+      const activeCount = queuedCount + preparingCount;
+
+      $('#liveActiveBadge').text(activeCount);
+      $('#countdownStats').html(`
+        <span class="stat-chip">Queued <strong>${queuedCount}</strong></span>
+        <span class="stat-chip">Preparing <strong>${preparingCount}</strong></span>
+        <span class="stat-chip">Ready <strong>${readyCount}</strong></span>
+        <span class="stat-chip">Total <strong>${state.orders.length}</strong></span>
+      `);
+
+      const filtered = state.orders.filter(o => {
+        if (state.countdownFilter === 'ACTIVE') return o.status === 'QUEUED' || o.status === 'PREPARING';
+        if (state.countdownFilter === 'READY') return o.status === 'READY';
+        return true;
+      });
+
+      if (!filtered.length) {
+        const msg = state.orders.length
+          ? 'No orders match this filter.'
+          : 'No orders placed at this restaurant yet.';
+        $('#customerCountdowns').html(`<div class="muted" style="grid-column:1/-1">${msg}</div>`);
+        return;
+      }
+
+      const cards = filtered.map(o => {
+        const cd = formatCountdown(o.estimatedReadyAt, o.status);
+        const chips = formatDishChips(o.items);
+        const pct = calcProgressPercent(o.createdAt, o.estimatedReadyAt, o.status);
+        const eta = o.estimatedReadyAt ? new Date(o.estimatedReadyAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '-';
+        const placed = o.createdAt ? new Date(o.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-';
+        return `
+          <div class="timer-box ${o.status}">
+            <div>
+              <div class="row between">
+                <strong style="font-size:15px">Order #${o.orderNumber}</strong>
+                <span class="badge ${o.status}">${o.status}</span>
+              </div>
+              ${chips ? `<div class="timer-dishes">${chips}</div>` : ''}
+            </div>
+            <div>
+              <div class="timer-main">
+                <div class="timer-big ${cd.cls}">${cd.text}</div>
+                ${o.status !== 'CANCELLED' && o.status !== 'READY' ? '<span class="muted" style="font-size:12px">remaining</span>' : ''}
+              </div>
+              ${o.status !== 'CANCELLED' ? `
+                <div class="timer-progress">
+                  <div class="timer-progress-bar" style="width:${pct}%"></div>
+                </div>
+              ` : ''}
+              <div class="timer-meta">
+                <span>Placed: ${placed}</span>
+                <span>ETA: ${eta}</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+      $('#customerCountdowns').html(cards);
+    }
+
+    $('.cd-pill').on('click', function () {
+      $('.cd-pill').removeClass('active');
+      $(this).addClass('active');
+      state.countdownFilter = $(this).data('cdFilter');
+      renderCustomerCountdowns();
     });
-  };
 
-  // Admin: Switch Strategy
-  $('btnSaveStrategy').onclick = () => {
-    const strategy = $('strategySelect').value;
-    ajax('PATCH', `/api/restaurants/${state.activeRestaurant.id}/strategy`, { strategy }, function () {
-      toast(`Algorithm switched to ${strategy}`);
-      selectRestaurant(state.activeRestaurant.id);
+    $('#btnRefreshCountdowns').on('click', loadOrders);
+
+    function renderAllOrdersTable() {
+      const filtered = state.orders.filter(o => {
+        if (state.orderFilter === 'ACTIVE') return o.status === 'QUEUED' || o.status === 'PREPARING';
+        if (state.orderFilter === 'READY') return o.status === 'READY';
+        if (state.orderFilter === 'CANCELLED') return o.status === 'CANCELLED';
+        return true;
+      });
+      $('#ordersCount').text(filtered.length);
+
+      if (!filtered.length) {
+        $('#allOrdersTbody').html('<tr><td colspan="7" class="muted">No orders match this filter.</td></tr>');
+        return;
+      }
+
+      const rows = filtered.map(o => {
+        const cd = formatCountdown(o.estimatedReadyAt, o.status);
+        const dishes = formatOrderDishes(o.items);
+        const actions = [];
+        if (o.status === 'QUEUED') {
+          actions.push(`<button type="button" class="sm btn-status" data-id="${o.orderId}" data-num="${o.orderNumber}" data-status="PREPARING">Start Preparing</button>`);
+          actions.push(`<button type="button" class="danger sm btn-status" data-id="${o.orderId}" data-num="${o.orderNumber}" data-status="CANCELLED">Cancel</button>`);
+        } else if (o.status === 'PREPARING') {
+          actions.push(`<button type="button" class="success sm btn-status" data-id="${o.orderId}" data-num="${o.orderNumber}" data-status="READY">Mark Ready</button>`);
+          actions.push(`<button type="button" class="danger sm btn-status" data-id="${o.orderId}" data-num="${o.orderNumber}" data-status="CANCELLED">Cancel</button>`);
+        } else {
+          actions.push('<span class="muted">Completed</span>');
+        }
+        return `
+          <tr>
+            <td><strong>#${o.orderNumber}</strong></td>
+            <td>${dishes || '<span class="muted">-</span>'}</td>
+            <td><span class="badge ${o.status}">${o.status}</span></td>
+            <td>
+              <strong style="font-variant-numeric:tabular-nums">${cd.text}</strong>
+              <div class="muted">${new Date(o.estimatedReadyAt).toLocaleTimeString()}</div>
+            </td>
+            <td class="muted">${new Date(o.createdAt).toLocaleTimeString()}</td>
+            <td><div class="row" style="gap:6px">${actions.join('')}</div></td>
+            <td><button type="button" class="secondary sm btn-audit" data-id="${o.orderId}" data-num="${o.orderNumber}">View Log</button></td>
+          </tr>
+        `;
+      }).join('');
+      $('#allOrdersTbody').html(rows);
+    }
+
+    $('.pill').on('click', function () {
+      $('.pill').removeClass('active');
+      $(this).addClass('active');
+      state.orderFilter = $(this).data('filter');
+      renderAllOrdersTable();
     });
-  };
 
-  // Admin: Onboard New Restaurant
-  function getObStationNames() {
-    return [...document.querySelectorAll('.ob-station-name')]
-      .map(i => i.value.trim())
-      .filter(Boolean);
-  }
+    $('#btnRefreshOrders').on('click', loadOrders);
 
-  function syncObStationDropdowns() {
-    const names = getObStationNames();
-    document.querySelectorAll('.ob-step-station').forEach(sel => {
-      const prev = sel.value;
-      sel.innerHTML = names.map(n => `<option value="${n}">${n}</option>`).join('');
-      if (names.includes(prev)) sel.value = prev;
+    $('#allOrdersTbody').on('click', '.btn-status', function () {
+      const orderId = $(this).data('id');
+      const orderNumber = $(this).data('num');
+      const status = $(this).data('status');
+      apiCall('PATCH', `/api/orders/${orderId}/status`, { status }, function () {
+        toast(`Order #${orderNumber || orderId} marked as ${status}`);
+        loadOrders();
+      });
     });
-  }
 
-  function addObStationRow(name = '', capacity = 1) {
-    const row = document.createElement('div');
-    row.className = 'row ob-station-row';
-    row.style.marginBottom = '8px';
-    row.innerHTML = `
-      <input type="text" class="ob-station-name" placeholder="Station (e.g. grill)" value="${name}" style="flex:1">
-      <input type="number" class="ob-station-cap" min="1" value="${capacity}" style="width:80px" title="Parallel slots">
-      <button type="button" class="danger sm">X</button>
-    `;
-    row.querySelector('.ob-station-name').oninput = syncObStationDropdowns;
-    row.querySelector('button').onclick = () => { row.remove(); syncObStationDropdowns(); };
-    $('obStations').appendChild(row);
-    syncObStationDropdowns();
-  }
-
-  function addObStepRow(container, station = '', dur = 180) {
-    const row = document.createElement('div');
-    row.className = 'row ob-step-row';
-    row.style.marginBottom = '6px';
-    row.innerHTML = `
-      <select class="ob-step-station" style="flex:1"></select>
-      <input type="number" class="ob-step-dur" min="1" value="${dur}" style="width:90px">
-      <span class="muted">s</span>
-      <button type="button" class="danger sm" onclick="this.parentElement.remove()">X</button>
-    `;
-    container.appendChild(row);
-    syncObStationDropdowns();
-    if (station) row.querySelector('.ob-step-station').value = station;
-  }
-
-  function addObDishRow(name = '', steps = [{ station: '', durationSeconds: 180 }]) {
-    const box = document.createElement('div');
-    box.className = 'card ob-dish-row';
-    box.style.padding = '12px';
-    box.style.marginBottom = '10px';
-    box.innerHTML = `
-      <div class="row" style="margin-bottom:8px">
-        <input type="text" class="ob-dish-name" placeholder="Dish name" value="${name}" style="flex:1">
-        <button type="button" class="secondary sm btn-ob-step">+ Step</button>
-        <button type="button" class="danger sm" onclick="this.closest('.ob-dish-row').remove()">Remove</button>
-      </div>
-      <div class="ob-steps-wrap"></div>
-    `;
-    const wrap = box.querySelector('.ob-steps-wrap');
-    steps.forEach(s => addObStepRow(wrap, s.station, s.durationSeconds));
-    box.querySelector('.btn-ob-step').onclick = () => addObStepRow(wrap);
-    $('obDishes').appendChild(box);
-  }
-
-  $('btnObAddStation').onclick = () => addObStationRow();
-  $('btnObAddDish').onclick = () => addObDishRow();
-
-  $('btnFillSample').onclick = () => {
-    $('obName').value = 'Spice Route ' + Math.floor(Math.random() * 90 + 10);
-    $('obDefaultPrep').value = 600;
-    $('obStations').innerHTML = '';
-    $('obDishes').innerHTML = '';
-    addObStationRow('tandoor', 2);
-    addObStationRow('packing', 2);
-    addObDishRow('Paneer Tikka', [
-      { station: 'tandoor', durationSeconds: 300 },
-      { station: 'packing', durationSeconds: 60 }
-    ]);
-    addObDishRow('Garlic Naan', [
-      { station: 'tandoor', durationSeconds: 120 },
-      { station: 'packing', durationSeconds: 45 }
-    ]);
-  };
-
-  $('btnCreateRestaurant').onclick = () => {
-    const stations = [...document.querySelectorAll('.ob-station-row')].map(r => ({
-      name: r.querySelector('.ob-station-name').value.trim(),
-      capacity: Number(r.querySelector('.ob-station-cap').value)
-    }));
-    const dishes = [...document.querySelectorAll('.ob-dish-row')].map(d => ({
-      name: d.querySelector('.ob-dish-name').value.trim(),
-      steps: [...d.querySelectorAll('.ob-step-row')].map(s => ({
-        station: s.querySelector('.ob-step-station').value,
-        durationSeconds: Number(s.querySelector('.ob-step-dur').value)
-      }))
-    }));
-
-    const payload = {
-      name: $('obName').value.trim(),
-      strategy: $('obStrategy').value,
-      defaultPrepSeconds: Number($('obDefaultPrep').value) || 600,
-      stations,
-      dishes
-    };
-
-    ajax('POST', '/api/restaurants', payload, function (created) {
-      toast(`Restaurant "${created.name}" created!`);
-      loadRestaurants(created.id);
-      document.querySelector('[data-tab="panel-customer"]').click();
+    $('#allOrdersTbody').on('click', '.btn-audit', function () {
+      const orderId = $(this).data('id');
+      const orderNumber = $(this).data('num');
+      apiCall('GET', `/api/orders/${orderId}/estimations`, null, function (logs) {
+        $('#auditModalTitle').text(`Order #${orderNumber || orderId} — Estimation History`);
+        if (!logs.length) {
+          $('#auditModalBody').html('<p class="muted">No estimation records found.</p>');
+        } else {
+          const rows = logs.map(l => `
+            <tr>
+              <td><strong>${escapeHtml(l.algorithm)}</strong></td>
+              <td>${l.estimatedSeconds}s</td>
+              <td>${l.elapsedSeconds != null ? l.elapsedSeconds + 's' : 'In progress'}</td>
+              <td>${l.queueLength} orders</td>
+              <td><span class="badge ${l.status}">${l.status}</span></td>
+              <td class="muted">${new Date(l.loggedAt).toLocaleTimeString()}</td>
+            </tr>
+          `).join('');
+          $('#auditModalBody').html(`
+            <table>
+              <thead><tr><th>Algorithm</th><th>Estimated</th><th>Actual Elapsed</th><th>Queue Ahead</th><th>Status</th><th>Time</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          `);
+        }
+        $('#auditModal').addClass('open');
+      });
     });
-  };
 
-  // Init
-  addObStationRow('grill', 2);
-  addObDishRow('Special Burger', [{ station: 'grill', durationSeconds: 240 }]);
-  loadStrategies();
-  loadRestaurants();
+    $('#btnCloseAuditModal').on('click', function () {
+      $('#auditModal').removeClass('open');
+    });
+
+    // Tick every 1s locally, resync every 10s
+    setInterval(function () {
+      renderCustomerCountdowns();
+      renderAllOrdersTable();
+    }, 1000);
+    setInterval(loadOrders, 10000);
+
+    // Admin: Add Dish to Current Restaurant
+    function addNewDishStepRow() {
+      const stations = state.activeRestaurant ? state.activeRestaurant.stations : [];
+      const opts = stations.map(s => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}</option>`).join('');
+      const $row = $(`
+        <div class="row new-dish-step-row" style="margin-bottom:8px">
+          <select class="nd-station" style="flex:1">${opts}</select>
+          <input type="number" class="nd-dur" min="1" value="180" style="width:110px" placeholder="Seconds">
+          <span class="muted">sec</span>
+          <button type="button" class="danger sm btn-remove-step">Remove</button>
+        </div>
+      `);
+      $('#newDishSteps').append($row);
+    }
+
+    $('#newDishSteps').on('click', '.btn-remove-step', function () {
+      $(this).closest('.new-dish-step-row').remove();
+    });
+
+    function resetNewDishForm() {
+      $('#newDishName').val('');
+      $('#newDishSteps').empty();
+      addNewDishStepRow();
+    }
+
+    $('#btnAddNewDishStep').on('click', addNewDishStepRow);
+
+    $('#btnSaveNewDish').on('click', function () {
+      const name = $('#newDishName').val().trim();
+      const steps = $('.new-dish-step-row').map(function () {
+        return {
+          station: $(this).find('.nd-station').val(),
+          durationSeconds: Number($(this).find('.nd-dur').val())
+        };
+      }).get();
+      apiCall('POST', `/api/restaurants/${state.activeRestaurant.id}/dishes`, { name, steps }, function () {
+        toast(`Dish "${name}" added to ${state.activeRestaurant.name}!`);
+        selectRestaurant(state.activeRestaurant.id);
+      });
+    });
+
+    // Admin: Switch Strategy
+    $('#btnSaveStrategy').on('click', function () {
+      const strategy = $('#strategySelect').val();
+      apiCall('PATCH', `/api/restaurants/${state.activeRestaurant.id}/strategy`, { strategy }, function () {
+        toast(`Algorithm switched to ${strategy}`);
+        selectRestaurant(state.activeRestaurant.id);
+      });
+    });
+
+    // Admin: Onboard New Restaurant
+    function getObStationNames() {
+      return $('.ob-station-name').map(function () {
+        return $(this).val().trim();
+      }).get().filter(Boolean);
+    }
+
+    function syncObStationDropdowns() {
+      const names = getObStationNames();
+      const opts = names.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
+      $('.ob-step-station').each(function () {
+        const prev = $(this).val();
+        $(this).html(opts);
+        if (names.includes(prev)) $(this).val(prev);
+      });
+    }
+
+    function addObStationRow(name = '', capacity = 1) {
+      const $row = $(`
+        <div class="row ob-station-row" style="margin-bottom:8px">
+          <input type="text" class="ob-station-name" placeholder="Station (e.g. grill)" value="${escapeHtml(name)}" style="flex:1">
+          <input type="number" class="ob-station-cap" min="1" value="${capacity}" style="width:80px" title="Parallel slots">
+          <button type="button" class="danger sm btn-remove-ob-station">X</button>
+        </div>
+      `);
+      $('#obStations').append($row);
+      syncObStationDropdowns();
+    }
+
+    $('#obStations').on('input', '.ob-station-name', syncObStationDropdowns);
+    $('#obStations').on('click', '.btn-remove-ob-station', function () {
+      $(this).closest('.ob-station-row').remove();
+      syncObStationDropdowns();
+    });
+
+    function addObStepRow($container, station = '', dur = 180) {
+      const $row = $(`
+        <div class="row ob-step-row" style="margin-bottom:6px">
+          <select class="ob-step-station" style="flex:1"></select>
+          <input type="number" class="ob-step-dur" min="1" value="${dur}" style="width:90px">
+          <span class="muted">s</span>
+          <button type="button" class="danger sm btn-remove-ob-step">X</button>
+        </div>
+      `);
+      $container.append($row);
+      syncObStationDropdowns();
+      if (station) $row.find('.ob-step-station').val(station);
+    }
+
+    function addObDishRow(name = '', steps = [{ station: '', durationSeconds: 180 }]) {
+      const $box = $(`
+        <div class="card ob-dish-row" style="padding:12px; margin-bottom:10px">
+          <div class="row" style="margin-bottom:8px">
+            <input type="text" class="ob-dish-name" placeholder="Dish name" value="${escapeHtml(name)}" style="flex:1">
+            <button type="button" class="secondary sm btn-ob-step">+ Step</button>
+            <button type="button" class="danger sm btn-remove-ob-dish">Remove</button>
+          </div>
+          <div class="ob-steps-wrap"></div>
+        </div>
+      `);
+      const $wrap = $box.find('.ob-steps-wrap');
+      steps.forEach(s => addObStepRow($wrap, s.station, s.durationSeconds));
+      $('#obDishes').append($box);
+    }
+
+    $('#obDishes').on('click', '.btn-ob-step', function () {
+      addObStepRow($(this).closest('.ob-dish-row').find('.ob-steps-wrap'));
+    });
+    $('#obDishes').on('click', '.btn-remove-ob-dish', function () {
+      $(this).closest('.ob-dish-row').remove();
+    });
+    $('#obDishes').on('click', '.btn-remove-ob-step', function () {
+      $(this).closest('.ob-step-row').remove();
+    });
+
+    $('#btnObAddStation').on('click', () => addObStationRow());
+    $('#btnObAddDish').on('click', () => addObDishRow());
+
+    $('#btnFillSample').on('click', function () {
+      $('#obName').val('Spice Route ' + Math.floor(Math.random() * 90 + 10));
+      $('#obDefaultPrep').val(600);
+      $('#obStations, #obDishes').empty();
+      addObStationRow('tandoor', 2);
+      addObStationRow('packing', 2);
+      addObDishRow('Paneer Tikka', [
+        { station: 'tandoor', durationSeconds: 300 },
+        { station: 'packing', durationSeconds: 60 }
+      ]);
+      addObDishRow('Garlic Naan', [
+        { station: 'tandoor', durationSeconds: 120 },
+        { station: 'packing', durationSeconds: 45 }
+      ]);
+    });
+
+    $('#btnCreateRestaurant').on('click', function () {
+      const stations = $('.ob-station-row').map(function () {
+        return {
+          name: $(this).find('.ob-station-name').val().trim(),
+          capacity: Number($(this).find('.ob-station-cap').val())
+        };
+      }).get();
+
+      const dishes = $('.ob-dish-row').map(function () {
+        const steps = $(this).find('.ob-step-row').map(function () {
+          return {
+            station: $(this).find('.ob-step-station').val(),
+            durationSeconds: Number($(this).find('.ob-step-dur').val())
+          };
+        }).get();
+        return {
+          name: $(this).find('.ob-dish-name').val().trim(),
+          steps
+        };
+      }).get();
+
+      const payload = {
+        name: $('#obName').val().trim(),
+        strategy: $('#obStrategy').val(),
+        defaultPrepSeconds: Number($('#obDefaultPrep').val()) || 600,
+        stations,
+        dishes
+      };
+
+      apiCall('POST', '/api/restaurants', payload, function (created) {
+        toast(`Restaurant "${created.name}" created!`);
+        loadRestaurants(created.id);
+        $('[data-tab="panel-customer"]').trigger('click');
+      });
+    });
+
+    // Init
+    addObStationRow('grill', 2);
+    addObDishRow('Special Burger', [{ station: 'grill', durationSeconds: 240 }]);
+    loadStrategies();
+    loadRestaurants();
+  });
 </script>
 </body>
 </html>
